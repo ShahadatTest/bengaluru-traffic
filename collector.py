@@ -12,11 +12,13 @@ Usage:
 
 import csv
 import math
-import os
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from filelock import FileLock
 
 import config
 from providers import CSV_FIELDS, route, sample_rows
@@ -51,13 +53,21 @@ def check():
 
 def sample_once():
     now, rows = sample_rows()
-    os.makedirs(os.path.dirname(config.DATA_FILE), exist_ok=True)
-    new_file = not os.path.exists(config.DATA_FILE)
-    with open(config.DATA_FILE, "a", newline="") as f:
-        w = csv.writer(f)
-        if new_file:
-            w.writerow(CSV_FIELDS)
-        w.writerows(rows)
+    if any(len(row) != len(CSV_FIELDS) for row in rows):
+        raise SystemExit("Sample columns do not match the current configuration")
+    path = Path(config.DATA_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(f"{path}.lock"), path.open("a+", newline="", encoding="utf-8") as f:
+        f.seek(0)
+        header = next(csv.reader(f), [])
+        missing = set(CSV_FIELDS) - set(header)
+        if header and missing:
+            raise SystemExit(f"{path} is missing configured columns: {', '.join(sorted(missing))}. "
+                             "Choose a new DATA_FILE or migrate the existing header before collecting.")
+        writer = csv.DictWriter(f, header or CSV_FIELDS)
+        if not header:
+            writer.writeheader()
+        writer.writerows(dict(zip(CSV_FIELDS, row)) for row in rows)
     print(f"{now} wrote {len(rows)} segment samples")
 
 
