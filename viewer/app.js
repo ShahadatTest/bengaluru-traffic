@@ -329,10 +329,19 @@
 
   function fail(message) {
     $("loading-msg").textContent = message;
+    $("loading").hidden = false;
     document.body.dataset.state = "error";
   }
 
   async function main() {
+    if (!window.maplibregl) {
+      fail("Could not load MapLibre GL. Check your connection or content blocker and reload.");
+      return;
+    }
+    if (!window.deck) {
+      fail("Could not load deck.gl. Check your connection or content blocker and reload.");
+      return;
+    }
     if (!document.createElement("canvas").getContext("webgl2")) {
       fail("This viewer needs WebGL 2. Try a recent Chrome, Edge, Firefox or Safari with hardware acceleration on.");
       return;
@@ -379,5 +388,8 @@
     requestAnimationFrame(frame);
   }
 
-  main();
+  main().catch((err) => {
+    console.error(err);
+    fail(`Could not start the viewer (${err.message}).`);
+  });
 })();
