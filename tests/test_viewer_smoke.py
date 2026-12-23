@@ -75,3 +75,33 @@ def test_keyboard_switches_scenario_and_rides_along(page):
     page.keyboard.press("Escape")
     assert page.is_hidden("#follow-card")
     assert page.problems == []
+
+
+def test_keyboard_shortcuts_from_slider_and_with_modifiers(page):
+    slider = page.locator("#scrub")
+    play = page.locator("#play")
+    initial_play_label = play.get_attribute("aria-label")
+    slider.press("Space")
+    assert play.get_attribute("aria-label") != initial_play_label
+    slider.press("Space")
+    assert play.get_attribute("aria-label") == initial_play_label
+    slider.press("1")
+    assert page.get_attribute("#scenarios button[data-key=habitual]", "aria-pressed") == "true"
+    slider.press("2")
+    assert page.get_attribute("#scenarios button[data-key=waze]", "aria-pressed") == "true"
+    slider.press("3")
+    assert page.get_attribute("#scenarios button[data-key=coordinated]", "aria-pressed") == "true"
+    slider.press("2")
+
+    page.dispatch_event("body", "keydown", {"key": "1", "metaKey": True})
+    page.dispatch_event("body", "keydown", {"key": "f", "ctrlKey": True})
+    page.dispatch_event("body", "keydown", {"key": "3", "altKey": True})
+    assert page.get_attribute("#scenarios button[data-key=waze]", "aria-pressed") == "true"
+    assert page.is_hidden("#follow-card")
+    slider.press("Shift+F")
+    assert page.is_visible("#follow-card")
+    slider.press("Escape")
+    assert page.is_hidden("#follow-card")
+
+    page.locator("#speed").press("1")
+    assert page.get_attribute("#scenarios button[data-key=waze]", "aria-pressed") == "true"

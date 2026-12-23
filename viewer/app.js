@@ -299,13 +299,15 @@
     map.on("dragstart", unfollow);
     window.addEventListener("keydown", (e) => {
       const tag = e.target.tagName;
-      if (tag === "INPUT" || tag === "SELECT") return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (tag === "SELECT" || tag === "TEXTAREA" || e.target.isContentEditable) return;
+      if (tag === "INPUT" && e.target.type !== "range") return;
       if (e.code === "Space") {
         if (tag === "BUTTON") return;   // the focused button handles its own activation
         e.preventDefault();
         togglePlay();
       }
-      if (e.key === "f") follow();
+      if (e.key.toLowerCase() === "f") follow();
       if (e.key === "Escape") setView("overview");
       const k = Number(e.key);
       if (k >= 1 && k <= data.scenarios.length) setScenario(data.scenarios[k - 1].key);
