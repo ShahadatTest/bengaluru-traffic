@@ -65,6 +65,20 @@ def test_controls_are_wired(page):
     assert page.text_content("#compare").count("%") == 3
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+def test_simulation_label_is_visible(page, width):
+    viewport = page.viewport_size
+    try:
+        page.set_viewport_size({"width": width, "height": 844})
+        label = page.locator("#simulation-label")
+        assert label.is_visible()
+        assert "Simulation with synthetic demand" in label.inner_text()
+        assert label.get_by_role("link", name="Method").is_visible()
+        assert "simulation" in page.title().lower()
+    finally:
+        page.set_viewport_size(viewport)
+
+
 def test_keyboard_switches_scenario_and_rides_along(page):
     page.evaluate("document.activeElement && document.activeElement.blur()")
     page.keyboard.press("1")
