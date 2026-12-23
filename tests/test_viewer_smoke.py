@@ -75,3 +75,14 @@ def test_keyboard_switches_scenario_and_rides_along(page):
     page.keyboard.press("Escape")
     assert page.is_hidden("#follow-card")
     assert page.problems == []
+
+
+def test_simulation_label_is_visible_at_phone_and_desktop_widths(page):
+    assert "simulation" in page.title().lower()
+    assert page.is_visible("#sim-note")
+    page.set_viewport_size({"width": 390, "height": 844})
+    try:
+        assert page.is_visible("#sim-note")
+        assert "not live traffic" in page.text_content("#sim-note")
+    finally:
+        page.set_viewport_size({"width": 1280, "height": 800})
