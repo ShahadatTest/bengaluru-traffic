@@ -19,13 +19,18 @@ def make_demo(tmp_path, monkeypatch, days):
     return path
 
 
-def test_load_rejects_header_without_samples(tmp_path):
+def test_analyze_rejects_header_without_samples_before_creating_output(tmp_path, monkeypatch):
     path = tmp_path / "empty.csv"
     path.write_text(",".join(CSV_FIELDS) + "\n")
 
+    output = tmp_path / "out"
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(output))
+    monkeypatch.setattr(sys, "argv", ["analyze.py", str(path)])
+
     with pytest.raises(SystemExit) as exc:
-        analyze.load(path)
+        analyze.main()
     assert str(exc.value) == f"No samples in {path}. Run collector.py or demo_data.py first."
+    assert not output.exists()
 
 
 def test_mark_heads_finds_where_the_queue_starts():

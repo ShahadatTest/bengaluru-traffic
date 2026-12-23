@@ -195,8 +195,8 @@ def main():
     src = sys.argv[1] if len(sys.argv) > 1 else config.DATA_FILE
     if not os.path.exists(src):
         sys.exit(f"No data at {src}. Run collector.py or demo_data.py first.")
-    os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     df = mark_heads(load(src))
+    os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     paths = heatmaps(df)
     rank = ranking(df)
     path = report(df, rank, paths)
