@@ -1,6 +1,7 @@
 """Analysis and forecast, end to end on synthetic data with known, planted bottlenecks."""
 
 import sys
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -27,6 +28,34 @@ def test_mark_heads_finds_where_the_queue_starts():
     out = analyze.mark_heads(df).set_index("seg_order")
     assert out.is_head.tolist() == [False, False, True, False]
     assert out.loc[3, "queue_segments"] == 2
+
+
+def test_gaps_near_a_queue_do_not_create_heads_or_shorten_estimates(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "COLLECT_START_HOUR", 8)
+    monkeypatch.setattr(config, "COLLECT_END_HOUR", 9)
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+    rows = []
+    for i, seconds in enumerate(([100, 100, 100, 30], [100, None, 100, 30],
+                                 [100, 100, None, 30], [100, 100, 100, 30])):
+        time = pd.Timestamp("2026-11-02 08:00+05:30") + pd.Timedelta(minutes=i * 15)
+        for order, duration in enumerate(seconds, 1):
+            if duration is not None:
+                rows.append({"timestamp": time, "direction": "N", "seg_order": order,
+                             "segment": f"Segment {order}", "distance_m": 300, "duration_s": duration})
+    src = tmp_path / "gaps.csv"
+    pd.DataFrame(rows).to_csv(src, index=False)
+    marked = analyze.mark_heads(analyze.load(src))
+    by_slot = marked.set_index(["bin", "seg_order"])
+    assert pd.isna(by_slot.loc[("08:15", 1), "is_head"])
+    assert pd.isna(by_slot.loc[("08:30", 2), "is_head"])
+    assert by_slot.loc[("08:15", 3), "queue_segments"] == 1
+    assert by_slot.loc[("08:00", 3), "queue_segments"] == 3
+
+    rank = analyze.ranking(marked)
+    assert list(rank.segment) == ["3. Segment 3"]
+    assert rank.iloc[0].head_min_per_day == 60  # Every classifiable bin placed the head on segment 3.
+    report = Path(analyze.report(marked, rank, {})).read_text(encoding="utf-8")
+    assert "| N | 3. Segment 3 | 3 | 4 | 75.0% |" in report
 
 
 def test_analyze_ranks_the_planted_evening_bottleneck_first(tmp_path, monkeypatch):
