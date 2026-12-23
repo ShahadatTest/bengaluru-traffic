@@ -46,6 +46,18 @@ def test_forecast_horizons_follow_the_sample_interval(monkeypatch):
     assert forecast.horizons() == [30, 60]
 
 
+def test_analyze_writes_report_without_congestion(tmp_path, monkeypatch):
+    src = make_demo(tmp_path, monkeypatch, days=2)
+    frame = pd.read_csv(src)
+    frame["duration_s"] = frame["distance_m"] / 20
+    frame.to_csv(src, index=False)
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setattr(sys, "argv", ["analyze.py", str(src)])
+    analyze.main()
+    report = (tmp_path / "out" / "bottleneck_report.md").read_text(encoding="utf-8")
+    assert "No segment fell below the congestion threshold" in report
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("interval", [15, 30])
 def test_forecast_model_beats_live_traffic_baseline(tmp_path, monkeypatch, interval):

@@ -137,7 +137,11 @@ def ranking(df):
             "peak_at": typical_delay.idxmax(),
             "at_corridor_end": order == n_seg[d],
         })
-    return pd.DataFrame(rows).sort_values("head_min_per_day", ascending=False)
+    columns = [
+        "direction", "segment", "head_min_per_day", "days_active", "typical_onset",
+        "typical_clearance", "max_queue_segments", "peak_delay_min", "peak_at", "at_corridor_end",
+    ]
+    return pd.DataFrame(rows, columns=columns).sort_values("head_min_per_day", ascending=False)
 
 
 def report(df, rank, paths):
