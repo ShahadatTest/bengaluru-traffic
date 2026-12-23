@@ -9,6 +9,7 @@ import analyze
 import config
 import demo_data
 import forecast
+from providers import CSV_FIELDS
 
 
 def make_demo(tmp_path, monkeypatch, days):
@@ -16,6 +17,15 @@ def make_demo(tmp_path, monkeypatch, days):
     monkeypatch.setattr(sys, "argv", ["demo_data.py", "--days", str(days), "--out", str(path)])
     demo_data.main()
     return path
+
+
+def test_load_rejects_header_without_samples(tmp_path):
+    path = tmp_path / "empty.csv"
+    path.write_text(",".join(CSV_FIELDS) + "\n")
+
+    with pytest.raises(SystemExit) as exc:
+        analyze.load(path)
+    assert str(exc.value) == f"No samples in {path}. Run collector.py or demo_data.py first."
 
 
 def test_mark_heads_finds_where_the_queue_starts():

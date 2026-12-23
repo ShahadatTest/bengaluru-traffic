@@ -29,6 +29,8 @@ DIR_LABEL = {"N": "Silk Board -> KR Puram", "S": "KR Puram -> Silk Board"}
 
 def load(path):
     df = pd.read_csv(path)
+    if df.empty:
+        sys.exit(f"No samples in {path}. Run collector.py or demo_data.py first.")
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df["date"] = df["timestamp"].dt.date
     df["weekday"] = df["timestamp"].dt.day_of_week < 5
