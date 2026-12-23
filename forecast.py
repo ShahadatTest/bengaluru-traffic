@@ -9,9 +9,9 @@ Forecasters, scored on the last --test-days days (never seen in training):
   provider the routing provider's own estimate for that departure time, logged by the
            collector (config.BENCHMARK_HORIZONS_MIN); only when the data has it
 
-Rain comes from the precip_* columns the collector logs. For older data without them,
-run fetch_weather.py and pass --weather data/weather.csv; observed rain then stands in
-for the rain forecast, which flatters the model (the report says so).
+Rain comes from the precip_* columns the collector logs. Run fetch_weather.py and
+pass --weather data/weather.csv to fill gaps in logged observations. When no rain
+forecast was logged, observed rain stands in for it, which flatters the model.
 
 Usage:
     python forecast.py [path/to/travel_times.csv] [--test-days 14] [--weather data/weather.csv]
@@ -60,14 +60,29 @@ def load_wide(path):
 
 def load_rain(df, weather_path):
     """Rain per timestamp: observed precip_mm plus any logged forecasts (precip_fc_<h>_mm)."""
-    cols = [c for c in df.columns if c.startswith("precip_")]
-    if cols and df["precip_mm"].notna().any():
-        return df.groupby("timestamp")[cols].mean(), "logged with each sample"
-    if weather_path:
-        w = pd.read_csv(weather_path)
-        w["timestamp"] = pd.to_datetime(w["timestamp"])
-        return w.set_index("timestamp")[["precip_mm"]], f"backfilled from {weather_path}"
-    return pd.DataFrame({"precip_mm": []}, index=pd.DatetimeIndex([], tz=df.timestamp.dt.tz)), "none"
+    forecast_cols = [c for c in df.columns if c.startswith("precip_") and c != "precip_mm"]
+    cols = ["precip_mm", *forecast_cols]
+    rain = df.reindex(columns=["timestamp", *cols]).groupby("timestamp")[cols].mean()
+    times = rain.index
+    logged = int(rain["precip_mm"].notna().sum())
+    if weather_path and logged < len(times):
+        weather = pd.read_csv(weather_path)
+        weather["timestamp"] = pd.to_datetime(weather["timestamp"])
+        observations = weather.groupby("timestamp")["precip_mm"].mean()
+        # Weather-only timestamps can still supply observations for feature windows.
+        rain = rain.reindex(times.union(observations.index))
+        rain["precip_mm"] = rain["precip_mm"].fillna(observations)
+
+    count = len(times)
+    backfilled = int(rain["precip_mm"].reindex(times).notna().sum()) - logged
+    missing = count - logged - backfilled
+    source = ", ".join(
+        f"{label} {rows}/{count} ({rows / max(1, count):.0%})"
+        for label, rows in (("logged", logged), ("backfilled", backfilled), ("missing", missing))
+    )
+    if backfilled:
+        source += f" (weather file: {weather_path})"
+    return rain, source
 
 
 def load_provider(df, h_min):

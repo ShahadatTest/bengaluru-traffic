@@ -46,6 +46,25 @@ def test_forecast_horizons_follow_the_sample_interval(monkeypatch):
     assert forecast.horizons() == [30, 60]
 
 
+def test_weather_backfills_only_missing_rain_and_reports_sources(tmp_path):
+    times = pd.date_range("2026-11-02 08:00", periods=3, freq="15min", tz="Asia/Kolkata")
+    data = pd.DataFrame({
+        "timestamp": times, "precip_mm": [0.0, None, None],
+        "precip_fc_30_mm": [0.5, 0.6, None],
+    })
+    weather = tmp_path / "weather.csv"
+    pd.DataFrame({"timestamp": times[:2], "precip_mm": [9.0, 2.0]}).to_csv(weather, index=False)
+
+    rain, source = forecast.load_rain(data, weather)
+
+    assert rain["precip_mm"].iloc[:2].tolist() == [0.0, 2.0]
+    assert pd.isna(rain["precip_mm"].iloc[2])
+    assert rain["precip_fc_30_mm"].iloc[:2].tolist() == [0.5, 0.6]
+    assert "logged 1/3 (33%)" in source
+    assert "backfilled 1/3 (33%)" in source
+    assert "missing 1/3 (33%)" in source
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("interval", [15, 30])
 def test_forecast_model_beats_live_traffic_baseline(tmp_path, monkeypatch, interval):
