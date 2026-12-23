@@ -118,26 +118,36 @@ def ranking(df):
     weekdays = df[df.weekday] if df.weekday.any() else df
     n_days = max(1, weekdays.date.nunique())
     n_seg = df.groupby("direction").seg_order.max()
-    for (d, order, name), g in weekdays.groupby(["direction", "seg_order", "segment"]):
-        heads = g[g.is_head]
-        if heads.empty:
+    step = pd.Timedelta(minutes=config.INTERVAL_MINUTES)
+    weekdays = weekdays.assign(period=weekdays.bin.ge("12:00").map({False: "Morning", True: "Afternoon/evening"}))
+    for (d, order, name, period), g in weekdays.groupby(["direction", "seg_order", "segment", "period"]):
+        head_samples = g[g.is_head.fillna(False)].sort_values("timestamp").drop_duplicates(["date", "bin"])
+        episodes = []
+        for _, day in head_samples.groupby("date"):
+            slots = day.timestamp.dt.floor(step)
+            # A single absent or uncongested interval can sit inside a sustained episode.
+            groups = slots.diff().gt(2 * step).cumsum()
+            episodes.extend(episode for _, episode in day.groupby(groups) if len(episode) >= config.MIN_EPISODE_SAMPLES)
+        if not episodes:
             continue
-        onsets = heads.groupby("date").timestamp.min().dt.strftime("%H:%M")
-        ends = heads.groupby("date").timestamp.max().dt.strftime("%H:%M")
+        heads = pd.concat(episodes)
+        onsets = sorted(episode.bin.iloc[0] for episode in episodes)
+        ends = sorted(episode.bin.iloc[-1] for episode in episodes)
         typical_delay = g.groupby("bin").delay_s.median()
         rows.append({
             "direction": d,
             "segment": f"{order}. {name}",
+            "period": period,
             "head_min_per_day": len(heads) * config.INTERVAL_MINUTES / n_days,
             "days_active": f"{heads.date.nunique()}/{n_days}",
-            "typical_onset": sorted(onsets)[len(onsets) // 2],
-            "typical_clearance": sorted(ends)[len(ends) // 2],
+            "typical_onset": onsets[len(onsets) // 2],
+            "typical_clearance": ends[len(ends) // 2],
             "max_queue_segments": int(heads.queue_segments.max()),
             "peak_delay_min": typical_delay.max() / 60,
             "peak_at": typical_delay.idxmax(),
             "at_corridor_end": order == n_seg[d],
         })
-    return pd.DataFrame(rows).sort_values("head_min_per_day", ascending=False)
+    return pd.DataFrame(rows).sort_values("head_min_per_day", ascending=False) if rows else pd.DataFrame()
 
 
 def report(df, rank, paths):
@@ -152,20 +162,22 @@ def report(df, rank, paths):
         "## Ranked bottleneck heads (weekdays)",
         "",
         "A head is where the queue starts: the segment is congested but the next one downstream is not.",
+        f"An episode needs at least {config.MIN_EPISODE_SAMPLES} head samples. Gaps of up to one "
+        "sample are joined, and episodes before and after noon are ranked separately.",
         "",
-        "| Rank | Direction | Segment | Active as head (min/day) | Days | Onset | Clearance "
+        "| Rank | Direction | Segment | Period | Active as head (min/day) | Days | Onset | Clearance "
         "| Longest queue (segments) | Peak delay per traveller | Peak at |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for i, r in enumerate(rank.itertuples(), 1):
         seg = r.segment + (" *" if r.at_corridor_end else "")
         lines.append(
-            f"| {i} | {DIR_LABEL.get(r.direction, r.direction)} | {seg} | {r.head_min_per_day:.0f} "
+            f"| {i} | {DIR_LABEL.get(r.direction, r.direction)} | {seg} | {r.period} | {r.head_min_per_day:.0f} "
             f"| {r.days_active} | {r.typical_onset} | {r.typical_clearance} "
             f"| {r.max_queue_segments} | {r.peak_delay_min:.1f} min | {r.peak_at} |"
         )
     if rank.empty:
-        lines.append("| - | - | No segment fell below the congestion threshold | | | | | | | |")
+        lines.append("| - | - | No bottleneck episodes met the minimum sample count | | | | | | | | |")
     lines += [
         "",
         "\\* Last segment of the corridor. The real cause may be just beyond the study area "
@@ -175,8 +187,7 @@ def report(df, rank, paths):
         "",
         "- **Long head time + long queue**: a recurring capacity bottleneck. Look at what changes "
         "at that location: lane drop, merge, U-turn, bus stop, signal.",
-        "- **Head on only some days**: a non-recurring cause (incident, rain, event, roadwork). "
-        "Check the daily heatmaps for those dates.",
+        "- **Head on only some days**: check the daily heatmaps for incidents, rain, events or roadwork.",
         "- **Queue reaching an upstream junction**: spillback. Fixing the head clears the whole queue.",
         "",
         "## Charts",
