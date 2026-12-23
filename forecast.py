@@ -9,9 +9,9 @@ Forecasters, scored on the last --test-days days (never seen in training):
   provider the routing provider's own estimate for that departure time, logged by the
            collector (config.BENCHMARK_HORIZONS_MIN); only when the data has it
 
-Rain comes from the precip_* columns the collector logs. For older data without them,
-run fetch_weather.py and pass --weather data/weather.csv; observed rain then stands in
-for the rain forecast, which flatters the model (the report says so).
+Rain comes from the precip_* columns the collector logs. To fill gaps in observed rain,
+run fetch_weather.py and pass --weather data/weather.csv. Where no rain forecast was logged,
+observed rain stands in for it, which flatters the model (the report says so).
 
 Usage:
     python forecast.py [path/to/travel_times.csv] [--test-days 14] [--weather data/weather.csv]
@@ -61,13 +61,37 @@ def load_wide(path):
 def load_rain(df, weather_path):
     """Rain per timestamp: observed precip_mm plus any logged forecasts (precip_fc_<h>_mm)."""
     cols = [c for c in df.columns if c.startswith("precip_")]
-    if cols and df["precip_mm"].notna().any():
-        return df.groupby("timestamp")[cols].mean(), "logged with each sample"
-    if weather_path:
-        w = pd.read_csv(weather_path)
-        w["timestamp"] = pd.to_datetime(w["timestamp"])
-        return w.set_index("timestamp")[["precip_mm"]], f"backfilled from {weather_path}"
-    return pd.DataFrame({"precip_mm": []}, index=pd.DatetimeIndex([], tz=df.timestamp.dt.tz)), "none"
+    rain = df.groupby("timestamp")[cols].mean()
+    if "precip_mm" not in rain:
+        rain["precip_mm"] = np.nan
+    observed = rain["precip_mm"]
+    total = len(observed)
+    if not total:
+        return rain, "no traffic timestamps"
+    logged = int(observed.notna().sum())
+    if weather_path and logged < total:
+        weather = pd.read_csv(weather_path)
+        weather["timestamp"] = pd.to_datetime(weather["timestamp"])
+        fallback = weather.groupby("timestamp")["precip_mm"].mean()
+        # Older CSVs may omit the offset; their timestamps are in the project timezone.
+        if observed.index.tz is None and fallback.index.tz is not None:
+            fallback.index = fallback.index.tz_convert(config.TIMEZONE).tz_localize(None)
+        elif observed.index.tz is not None:
+            if fallback.index.tz is None:
+                fallback.index = fallback.index.tz_localize(config.TIMEZONE)
+            fallback.index = fallback.index.tz_convert(observed.index.tz)
+        precip = observed.combine_first(fallback)
+        # Weather-only slots can still be used by the lagged rain features.
+        rain = rain.reindex(precip.index)
+        rain["precip_mm"] = precip
+    # Report coverage at the traffic timestamps, not duplicate segments or weather-only slots.
+    missing = int(rain["precip_mm"].reindex(observed.index).isna().sum())
+    backfilled = total - logged - missing
+    source = f" from `{weather_path}`" if backfilled else ""
+    summary = (
+        f"{logged}/{total} timestamps logged, {backfilled}/{total} backfilled{source}, {missing}/{total} missing"
+    )
+    return rain, summary
 
 
 def load_provider(df, h_min):
@@ -174,7 +198,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("data", nargs="?", default=config.DATA_FILE)
     ap.add_argument("--test-days", type=int, default=14)
-    ap.add_argument("--weather", help="rain backfill CSV from fetch_weather.py")
+    ap.add_argument("--weather", help="CSV from fetch_weather.py to fill gaps in observed rain")
     args = ap.parse_args()
 
     W, names, df = load_wide(args.data)

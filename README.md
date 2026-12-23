@@ -82,8 +82,11 @@ For Google:
 ```
 
 The collector logs rain (Open-Meteo) and the provider's own estimate for departures 30 and 60
-minutes ahead, so the report compares our model with the provider directly. For data collected
-without rain columns: `fetch_weather.py` then `forecast.py --weather data/weather.csv`.
+minutes ahead, so the report compares our model with the provider directly. If observed rain
+is missing for some or all samples, run `fetch_weather.py` then
+`forecast.py --weather data/weather.csv`. The weather file fills gaps without replacing
+logged rain or forecasts. The report counts logged, backfilled and still-missing observations
+across the unique traffic timestamps. Timestamps without an offset are treated as Bengaluru local time.
 
 ## 3D simulation
 
