@@ -46,6 +46,39 @@ def test_forecast_horizons_follow_the_sample_interval(monkeypatch):
     assert forecast.horizons() == [30, 60]
 
 
+def test_forecast_keeps_late_samples_on_the_collection_grid(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "COLLECT_START_HOUR", 8)
+    monkeypatch.setattr(config, "COLLECT_END_HOUR", 10)
+    times = pd.date_range("2026-11-02 08:00", periods=7, freq="15min", tz=config.TIMEZONE)
+    raw = pd.DataFrame({"timestamp": times, "direction": "N", "seg_order": 1, "segment": "Example",
+                        "duration_s": range(100, 107), "precip_mm": range(7), "provider_eta_15_s": range(200, 207)})
+    clean, late, weather = (tmp_path / f"{name}.csv" for name in ("clean", "late", "weather"))
+    raw.to_csv(clean, index=False)
+    raw.loc[[1, 3, 5], "timestamp"] += pd.Timedelta(minutes=1)
+    raw.to_csv(late, index=False)
+    raw[["timestamp", "precip_mm"]].to_csv(weather, index=False)
+
+    wide, _, clean_samples = forecast.load_wide(clean)
+    late_wide, _, late_samples = forecast.load_wide(late)
+    pd.testing.assert_frame_equal(late_wide, wide)
+    assert late_samples.timestamp.iloc[1].minute == 16
+
+    clean_rain, _ = forecast.load_rain(clean_samples, None)
+    late_rain, _ = forecast.load_rain(late_samples, None)
+    backfill, _ = forecast.load_rain(late_samples.drop(columns="precip_mm"), weather)
+    pd.testing.assert_frame_equal(late_rain, clean_rain)
+    pd.testing.assert_frame_equal(backfill, clean_rain)
+    clean_provider = forecast.load_provider(clean_samples, 15)
+    late_provider = forecast.load_provider(late_samples, 15)
+    pd.testing.assert_frame_equal(late_provider, clean_provider)
+    profile = forecast.profile_table(wide)
+    clean_features = forecast.build(wide, profile, 1, clean_rain, clean_provider)
+    late_features = forecast.build(late_wide, profile, 1, late_rain, late_provider)
+    pd.testing.assert_frame_equal(late_features, clean_features)
+    assert len(late_features) == 6
+    assert forecast.sample_coverage(wide) == (7, 8)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("interval", [15, 30])
 def test_forecast_model_beats_live_traffic_baseline(tmp_path, monkeypatch, interval):
