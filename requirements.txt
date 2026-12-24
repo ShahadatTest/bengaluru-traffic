@@ -1,6 +1,7 @@
 # Runtime dependencies. Upper bounds stop a new major version from changing results silently;
 # Dependabot proposes upgrades and CI runs the test suite against them.
 boto3>=1.44.13,<2      # geo-routes (Amazon Location routes v2) client
+filelock>=4.7.0,<5    # shared lock for the collector and S3 CSV merge
 joblib>=1.6.0,<2
 matplotlib>=3.11.2,<4
 networkx>=3.7,<4
