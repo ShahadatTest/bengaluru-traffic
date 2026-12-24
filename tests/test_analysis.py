@@ -20,6 +20,60 @@ def make_demo(tmp_path, monkeypatch, days):
     return path
 
 
+def test_karnataka_holiday_is_excluded_from_workday_analysis(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+    rows = []
+    for day, duration in (("2026-10-21", 100), ("2026-10-22", 30)):
+        for time in pd.date_range(f"{day} 09:00", periods=3, freq="15min", tz=config.TIMEZONE):
+            for order, seconds in enumerate((duration, 30), 1):
+                rows.append({"timestamp": time.tz_convert("UTC"), "direction": "N", "seg_order": order,
+                             "segment": f"Segment {order}", "distance_m": 300, "duration_s": seconds})
+    source = tmp_path / "holiday.csv"
+    pd.DataFrame(rows).to_csv(source, index=False)
+
+    samples = analyze.mark_heads(analyze.load(source))
+    holiday = samples[samples.date.astype(str) == "2026-10-21"]
+    assert not holiday.weekday.any()
+    assert analyze.ranking(samples).empty
+    assert analyze.ranking(holiday).empty
+    assert set(analyze.heatmaps(holiday)) == {"daily_N"}
+    report = Path(analyze.report(samples, analyze.ranking(samples), {})).read_text(encoding="utf-8")
+    assert "Holidays and local closures in the data: 2026-10-21" in report
+
+
+def test_forecast_uses_the_same_workdays_for_target_features_and_profile(monkeypatch):
+    monkeypatch.setitem(config.WORKDAY_OVERRIDES, "2026-10-23", False)
+    dates = ["2026-10-21", "2026-10-22", "2026-10-23", "2026-10-24"]
+    times = pd.DatetimeIndex([f"{day} {time}" for day in dates for time in ("09:00", "09:15")])
+    wide = pd.DataFrame({("N", 1): [10, 11, 40, 41, 20, 21, 30, 31]}, index=times)
+    profile = forecast.profile_table(wide)
+    rain = pd.DataFrame({"precip_mm": 0.0}, index=times)
+
+    features = forecast.build(wide, profile, 1, rain, provider=None)
+
+    assert features.weekday.tolist() == [0, 1, 0, 0]
+    assert features.prof_target.tolist() == [21, 41, 21, 21]
+
+
+def test_demo_can_start_on_a_karnataka_holiday(tmp_path, monkeypatch):
+    output = tmp_path / "holiday-demo.csv"
+    workdays = []
+
+    def capture_day(rng, weekday, rain):
+        workdays.append(weekday)
+        return []
+
+    monkeypatch.setattr(demo_data, "day_events", capture_day)
+    monkeypatch.setattr(sys, "argv", [
+        "demo_data.py", "--days", "2", "--start-date", "2026-10-21", "--out", str(output),
+    ])
+
+    demo_data.main()
+
+    assert workdays == [False, True]
+    assert pd.read_csv(output).timestamp.str.slice(0, 10).unique().tolist() == ["2026-10-21", "2026-10-22"]
+
+
 def test_analyze_rejects_header_without_samples_before_creating_output(tmp_path, monkeypatch):
     path = tmp_path / "empty.csv"
     path.write_text(",".join(CSV_FIELDS) + "\n")

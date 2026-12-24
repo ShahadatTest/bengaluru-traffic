@@ -50,6 +50,8 @@ PROVIDER = "aws"
 AWS_REGION = "ap-south-1"  # Mumbai
 
 TIMEZONE = "Asia/Kolkata"
+# Map ISO dates to False for local closures and True for exceptional workdays.
+WORKDAY_OVERRIDES = {}
 DATA_FILE = "data/travel_times.csv"
 OUTPUT_DIR = "output"
 
