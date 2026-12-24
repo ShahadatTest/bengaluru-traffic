@@ -133,26 +133,40 @@ def ranking(df):
     rows = []
     weekdays = df[df.weekday] if df.weekday.any() else df
     n_days = max(1, weekdays.date.nunique())
+    step = pd.Timedelta(minutes=config.INTERVAL_MINUTES)
+    scheduled_minutes = slots_per_day() * config.INTERVAL_MINUTES
     weekdays = scheduled_samples(weekdays)
     for (d, order, name), g in weekdays.groupby(["direction", "seg_order", "segment"]):
-        heads = g[g.is_head.fillna(False)]
-        if heads.empty:
-            continue
-        onsets = heads.groupby("date").timestamp.min().dt.strftime("%H:%M")
-        ends = heads.groupby("date").timestamp.max().dt.strftime("%H:%M")
-        typical_delay = g.groupby("bin").delay_s.median()
-        rows.append({
-            "direction": d,
-            "segment": f"{order}. {name}",
-            "head_min_per_day": len(heads) / g.is_head.count() * slots_per_day() * config.INTERVAL_MINUTES,
-            "days_active": f"{heads.date.nunique()}/{n_days}",
-            "typical_onset": sorted(onsets)[len(onsets) // 2],
-            "typical_clearance": sorted(ends)[len(ends) // 2],
-            "max_queue_segments": int(heads.queue_segments.max()),
-            "peak_delay_min": typical_delay.max() / 60,
-            "peak_at": typical_delay.idxmax(),
-            "at_corridor_end": order == len(config.segments(d)),
-        })
+        head_samples = g[g.is_head.fillna(False)]
+        episodes_by_period = {"Morning": [], "Afternoon/evening": []}
+        for _, day in head_samples.groupby("date"):
+            slots = day.timestamp.dt.floor(step)
+            # A single absent or uncongested interval can sit inside a sustained episode.
+            groups = slots.diff().gt(2 * step).cumsum()
+            for _, episode in day.groupby(groups):
+                if len(episode) >= config.MIN_EPISODE_SAMPLES:
+                    period = "Morning" if episode.bin.iloc[0] < "12:00" else "Afternoon/evening"
+                    episodes_by_period[period].append(episode)
+        for period, episodes in episodes_by_period.items():
+            if not episodes:
+                continue
+            heads = pd.concat(episodes)
+            onsets = sorted(episode.bin.iloc[0] for episode in episodes)
+            ends = sorted(episode.bin.iloc[-1] for episode in episodes)
+            typical_delay = g[g.bin.isin(heads.bin)].groupby("bin").delay_s.median()
+            rows.append({
+                "direction": d,
+                "segment": f"{order}. {name}",
+                "period": period,
+                "head_min_per_day": len(heads) / g.is_head.count() * scheduled_minutes,
+                "days_active": f"{heads.date.nunique()}/{n_days}",
+                "typical_onset": onsets[len(onsets) // 2],
+                "typical_clearance": ends[len(ends) // 2],
+                "max_queue_segments": int(heads.queue_segments.max()),
+                "peak_delay_min": typical_delay.max() / 60,
+                "peak_at": typical_delay.idxmax(),
+                "at_corridor_end": order == len(config.segments(d)),
+            })
     return pd.DataFrame(rows).sort_values("head_min_per_day", ascending=False) if rows else pd.DataFrame()
 
 
@@ -168,20 +182,22 @@ def report(df, rank, paths):
         "## Ranked bottleneck heads (weekdays)",
         "",
         "A head is where the queue starts: the segment is congested but the next one downstream is not.",
+        f"An episode needs at least {config.MIN_EPISODE_SAMPLES} head samples. Gaps of up to one "
+        "sample are joined. Episodes are ranked by their start time, before noon or from noon onward.",
         "",
-        "| Rank | Direction | Segment | Estimated head time (min/day) | Days | Onset | Clearance "
+        "| Rank | Direction | Segment | Period | Estimated head time (min/day) | Days | Onset | Clearance "
         "| Longest queue (segments) | Peak delay per traveller | Peak at |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for i, r in enumerate(rank.itertuples(), 1):
         seg = r.segment + (" *" if r.at_corridor_end else "")
         lines.append(
-            f"| {i} | {DIR_LABEL.get(r.direction, r.direction)} | {seg} | {r.head_min_per_day:.0f} "
+            f"| {i} | {DIR_LABEL.get(r.direction, r.direction)} | {seg} | {r.period} | {r.head_min_per_day:.0f} "
             f"| {r.days_active} | {r.typical_onset} | {r.typical_clearance} "
             f"| {r.max_queue_segments} | {r.peak_delay_min:.1f} min | {r.peak_at} |"
         )
     if rank.empty:
-        lines.append("| - | - | No bottleneck heads found | | | | | | | |")
+        lines.append("| - | - | No bottleneck episodes met the minimum sample count | | | | | | | | |")
     samples = scheduled_samples(df)
     expected = ((days[-1] - days[0]).days + 1) * slots_per_day()
     coverage = samples.groupby(["direction", "seg_order"]).size()
@@ -202,7 +218,7 @@ def report(df, rank, paths):
         "",
         "Expected samples follow the configured collection window on every date spanned by the file. "
         "For congested segments with no downstream sample, head status is unknown. Estimated head time scales the "
-        "share of classified samples to one scheduled day.",
+        "share of classified samples in each period's episodes to one scheduled day.",
         "",
         "| Direction | Segment | Received | Expected | Coverage |",
         "|---|---|---|---|---|",
@@ -212,8 +228,7 @@ def report(df, rank, paths):
         "",
         "- **Long head time + long queue**: a recurring capacity bottleneck. Look at what changes "
         "at that location: lane drop, merge, U-turn, bus stop, signal.",
-        "- **Head on only some days**: a non-recurring cause (incident, rain, event, roadwork). "
-        "Check the daily heatmaps for those dates.",
+        "- **Head on only some days**: check the daily heatmaps for incidents, rain, events or roadwork.",
         "- **Queue reaching an upstream junction**: spillback. Fixing the head clears the whole queue.",
         "",
         "## Charts",

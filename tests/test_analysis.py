@@ -45,6 +45,52 @@ def test_mark_heads_finds_where_the_queue_starts():
     assert out.loc[3, "queue_segments"] == 2
 
 
+def test_ranking_filters_flickers_and_keeps_morning_and_evening_separate(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "MIN_EPISODE_SAMPLES", 3, raising=False)
+    times = pd.date_range("2026-11-02 06:00", "2026-11-02 22:45", freq="15min")
+    bins = times.strftime("%H:%M")
+    sustained_heads = {"09:00", "09:15", "09:45", "18:00", "18:15", "18:30", "18:45"}
+    frame = pd.DataFrame({"timestamp": times, "date": times.date, "bin": bins, "weekday": True,
+                          "direction": "N", "seg_order": 2, "segment": "Example head",
+                          "is_head": bins.isin(sustained_heads | {"07:00", "17:00"}),
+                          "queue_segments": 1, "delay_s": 30})
+    ranked = analyze.ranking(frame)
+    periods = ranked.set_index("period")
+    assert periods.loc["Morning", ["typical_onset", "typical_clearance"]].tolist() == ["09:00", "09:45"]
+    assert periods.loc["Afternoon/evening", ["typical_onset", "typical_clearance"]].tolist() == ["18:00", "18:45"]
+    assert periods.head_min_per_day.to_dict() == {"Morning": 45.0, "Afternoon/evening": 60.0}
+    report = Path(analyze.report(frame, ranked, {})).read_text(encoding="utf-8")
+    assert "3 head samples" in report
+
+
+def test_ranking_keeps_an_episode_that_crosses_noon(monkeypatch):
+    monkeypatch.setattr(config, "COLLECT_START_HOUR", 11)
+    monkeypatch.setattr(config, "COLLECT_END_HOUR", 13)
+    monkeypatch.setattr(config, "MIN_EPISODE_SAMPLES", 3)
+    times = pd.date_range("2026-11-02 11:00", "2026-11-02 12:45", freq="15min")
+    bins = times.strftime("%H:%M")
+    frame = pd.DataFrame({"timestamp": times, "date": times.date, "bin": bins, "weekday": True,
+                          "direction": "N", "seg_order": 2, "segment": "Example head",
+                          "is_head": [None, False, True, True, True, True, False, False],
+                          "queue_segments": 1, "delay_s": [0, 0, 30, 40, 60, 50, 0, 0]})
+
+    rank = analyze.ranking(frame)
+    assert rank.period.tolist() == ["Morning"]
+    assert rank.iloc[0][["typical_onset", "typical_clearance", "peak_at"]].tolist() == ["11:30", "12:15", "12:00"]
+    assert rank.iloc[0].head_min_per_day == pytest.approx(4 / 7 * 120)
+
+
+def test_ranking_prioritizes_planted_heads_in_demo_data(tmp_path, monkeypatch):
+    src = make_demo(tmp_path, monkeypatch, days=56)
+    ranked = analyze.ranking(analyze.mark_heads(analyze.load(src)))
+    expected = {("N", "4. Kadubeesanahalli -> Marathahalli Bridge"), ("N", "7. Mahadevapura -> KR Puram"),
+                ("S", "7. Agara Jn (HSR) -> Silk Board Jn")}
+    assert set(zip(ranked.direction.head(3), ranked.segment.head(3))) == expected
+    n3 = ranked[(ranked.direction == "N") & ranked.segment.str.startswith("3.")]
+    assert all(int(active.split("/")[0]) < 5 for active in n3.days_active)
+
+
 def test_gaps_near_a_queue_do_not_create_heads_or_shorten_estimates(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "COLLECT_START_HOUR", 8)
     monkeypatch.setattr(config, "COLLECT_END_HOUR", 9)

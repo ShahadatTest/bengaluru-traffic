@@ -29,6 +29,7 @@ INTERVAL_MINUTES = 15
 
 # A segment is "congested" when its average speed falls below this value.
 CONGESTED_KMPH = 15.0
+MIN_EPISODE_SAMPLES = 3  # Head samples required within a single episode.
 
 # Segment check: driving distance / straight-line distance above this is suspicious.
 MAX_DETOUR_RATIO = 1.6
