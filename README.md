@@ -3,8 +3,15 @@
 [![CI](https://github.com/mchittineni/bengaluru-traffic/actions/workflows/ci.yml/badge.svg)](https://github.com/mchittineni/bengaluru-traffic/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=000000)](https://buymeacoffee.com/mchittineni)
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-24292F?style=for-the-badge&logo=githubsponsors&logoColor=EA4AAA)](https://github.com/sponsors/mchittineni)
+
 Step 1 of the Bengaluru traffic model: measure where and when congestion starts on the
 Outer Ring Road (Silk Board -> KR Puram) using live travel times, before building a simulation.
+
+**[Open the live 3D viewer](https://mchittineni.github.io/bengaluru-traffic/)**: a simulated weekday
+morning peak under three routing rules. Demand is synthetic, so use it to compare the rules, not to
+read real traffic levels.
 
 ## Setup
 
@@ -63,7 +70,7 @@ For Google:
 | `forecast.py` | 15/30/60-min travel-time forecast vs live-traffic and profile baselines -> `output/forecast/` |
 | `fetch_network.py`, `routing_sim.py` | OSM road network; Waze-style vs coordinated routing simulation -> `output/routing/` |
 | `sim3d.py`, `viewer/` | Vehicle-level simulation of the morning peak + interactive 3D viewer -> `output/sim3d/` |
-| `.github/workflows/sim3d.yml` | Runs `sim3d.py` on GitHub Actions; publishes the viewer as an artifact or on GitHub Pages |
+| `.github/workflows/sim3d.yml` | Runs `sim3d.py` on GitHub Actions; publishes the viewer as an artifact and on GitHub Pages |
 | `tests/` | pytest suite (Python), `tests/viewer/` node:test suite (viewer data code) |
 | `.github/workflows/ci.yml` | Lint, tests with coverage, viewer tests, Terraform checks on every PR |
 
@@ -75,8 +82,11 @@ For Google:
 ```
 
 The collector logs rain (Open-Meteo) and the provider's own estimate for departures 30 and 60
-minutes ahead, so the report compares our model with the provider directly. For data collected
-without rain columns: `fetch_weather.py` then `forecast.py --weather data/weather.csv`.
+minutes ahead, so the report compares our model with the provider directly. If observed rain
+is missing for some or all samples, run `fetch_weather.py` then
+`forecast.py --weather data/weather.csv`. The weather file fills gaps without replacing
+logged rain or forecasts. The report counts logged, backfilled and still-missing observations
+across the unique traffic timestamps. Timestamps without an offset are treated as Bengaluru local time.
 
 ## 3D simulation
 
@@ -97,9 +107,13 @@ the overview. The basemap (OpenFreeMap) and libraries load from public CDNs; no 
 On GitHub Actions the workflow `3D traffic simulation` runs on pushes to `main` that touch the
 simulation, on pull requests, and on demand (Actions -> 3D traffic simulation -> Run workflow, with
 demand and seed inputs). Each run writes the scenario table to the run summary and uploads the
-viewer as the `orr-3d-viewer` artifact: download it, unzip, and serve it as above. To publish it on
-GitHub Pages instead, set Settings -> Pages -> Source to "GitHub Actions" and add the repository
-variable `DEPLOY_PAGES=true`. (Pages on a private repository needs a paid GitHub plan.)
+viewer as the `orr-3d-viewer` artifact: download it, unzip, and serve it as above.
+
+Runs on `main` also publish the [live viewer](https://mchittineni.github.io/bengaluru-traffic/) when
+the repository variable `DEPLOY_PAGES` is `true` (Settings -> Secrets and variables -> Actions ->
+Variables). If a push or manual run does not publish, its summary says why. In a fork, first set
+Settings -> Pages -> Source to "GitHub Actions". (Pages on a private repository needs a paid GitHub
+plan.)
 
 ## Development
 

@@ -29,6 +29,8 @@ DIR_LABEL = {"N": "Silk Board -> KR Puram", "S": "KR Puram -> Silk Board"}
 
 def load(path):
     df = pd.read_csv(path)
+    if df.empty:
+        sys.exit(f"No samples in {path}. Run collector.py or demo_data.py first.")
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     df["date"] = df["timestamp"].dt.date
     df["weekday"] = df["timestamp"].dt.day_of_week < 5
@@ -193,8 +195,8 @@ def main():
     src = sys.argv[1] if len(sys.argv) > 1 else config.DATA_FILE
     if not os.path.exists(src):
         sys.exit(f"No data at {src}. Run collector.py or demo_data.py first.")
-    os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     df = mark_heads(load(src))
+    os.makedirs(config.OUTPUT_DIR, exist_ok=True)
     paths = heatmaps(df)
     rank = ranking(df)
     path = report(df, rank, paths)
