@@ -48,21 +48,25 @@ def load(path):
 def mark_heads(df):
     """Flag bottleneck heads and the length of the queue behind each one."""
     out = []
-    for (_, _, _), g in df.groupby(["direction", "date", "bin"]):
-        g = g.sort_values("seg_order").copy()
-        cong = g["congested"].tolist()
-        n = len(cong)
+    for (direction, _, _), g in df.groupby(["direction", "date", "bin"]):
+        g = g.sort_values(["seg_order", "timestamp"]).copy()
+        cong = dict(zip(g.seg_order, g.congested))
+        last_order = len(config.segments(direction))
         heads, queue = [], []
-        for i in range(n):
-            is_head = cong[i] and (i == n - 1 or not cong[i + 1])
+        for order in g.seg_order:
+            downstream = False if order == last_order else cong.get(order + 1)
+            if cong[order] and downstream is None:
+                heads.append(pd.NA)
+                queue.append(0)
+                continue
+            is_head = cong[order] and not downstream
             q = 0
             if is_head:
-                j = i
-                while j >= 0 and cong[j]:
-                    q, j = q + 1, j - 1
+                while cong.get(order - q, False):
+                    q += 1
             heads.append(is_head)
             queue.append(q)
-        g["is_head"], g["queue_segments"] = heads, queue
+        g["is_head"], g["queue_segments"] = pd.array(heads, dtype="boolean"), queue
         out.append(g)
     return pd.concat(out)
 
@@ -115,13 +119,23 @@ def heatmaps(df):
     return paths
 
 
+def scheduled_samples(df):
+    start, end = f"{config.COLLECT_START_HOUR:02d}:00", f"{config.COLLECT_END_HOUR:02d}:00"
+    return df[df.bin.ge(start) & df.bin.lt(end)].sort_values("timestamp").drop_duplicates(
+        ["direction", "seg_order", "date", "bin"], keep="last")
+
+
+def slots_per_day():
+    return len(range(config.COLLECT_START_HOUR * 60, config.COLLECT_END_HOUR * 60, config.INTERVAL_MINUTES))
+
+
 def ranking(df):
     rows = []
     weekdays = df[df.weekday] if df.weekday.any() else df
     n_days = max(1, weekdays.date.nunique())
-    n_seg = df.groupby("direction").seg_order.max()
+    weekdays = scheduled_samples(weekdays)
     for (d, order, name), g in weekdays.groupby(["direction", "seg_order", "segment"]):
-        heads = g[g.is_head]
+        heads = g[g.is_head.fillna(False)]
         if heads.empty:
             continue
         onsets = heads.groupby("date").timestamp.min().dt.strftime("%H:%M")
@@ -130,16 +144,16 @@ def ranking(df):
         rows.append({
             "direction": d,
             "segment": f"{order}. {name}",
-            "head_min_per_day": len(heads) * config.INTERVAL_MINUTES / n_days,
+            "head_min_per_day": len(heads) / g.is_head.count() * slots_per_day() * config.INTERVAL_MINUTES,
             "days_active": f"{heads.date.nunique()}/{n_days}",
             "typical_onset": sorted(onsets)[len(onsets) // 2],
             "typical_clearance": sorted(ends)[len(ends) // 2],
             "max_queue_segments": int(heads.queue_segments.max()),
             "peak_delay_min": typical_delay.max() / 60,
             "peak_at": typical_delay.idxmax(),
-            "at_corridor_end": order == n_seg[d],
+            "at_corridor_end": order == len(config.segments(d)),
         })
-    return pd.DataFrame(rows).sort_values("head_min_per_day", ascending=False)
+    return pd.DataFrame(rows).sort_values("head_min_per_day", ascending=False) if rows else pd.DataFrame()
 
 
 def report(df, rank, paths):
@@ -155,7 +169,7 @@ def report(df, rank, paths):
         "",
         "A head is where the queue starts: the segment is congested but the next one downstream is not.",
         "",
-        "| Rank | Direction | Segment | Active as head (min/day) | Days | Onset | Clearance "
+        "| Rank | Direction | Segment | Estimated head time (min/day) | Days | Onset | Clearance "
         "| Longest queue (segments) | Peak delay per traveller | Peak at |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -167,11 +181,32 @@ def report(df, rank, paths):
             f"| {r.max_queue_segments} | {r.peak_delay_min:.1f} min | {r.peak_at} |"
         )
     if rank.empty:
-        lines.append("| - | - | No segment fell below the congestion threshold | | | | | | | |")
+        lines.append("| - | - | No bottleneck heads found | | | | | | | |")
+    samples = scheduled_samples(df)
+    expected = ((days[-1] - days[0]).days + 1) * slots_per_day()
+    coverage = samples.groupby(["direction", "seg_order"]).size()
+    names = df.drop_duplicates(["direction", "seg_order"]).set_index(["direction", "seg_order"])["segment"]
+    covered = []
+    for direction in config.DIRECTIONS:
+        for order, configured_name, _, _ in config.segments(direction):
+            name = names.get((direction, order), configured_name)
+            received = coverage.get((direction, order), 0)
+            share = f"{received / expected:.1%}" if expected else "—"
+            covered.append(f"| {direction} | {order}. {name} | {received} | {expected} | {share} |")
     lines += [
         "",
         "\\* Last segment of the corridor. The real cause may be just beyond the study area "
         "(e.g. the junction itself); extend the corridor or add the cross streets to confirm.",
+        "",
+        "## Sample coverage",
+        "",
+        "Expected samples follow the configured collection window on every date spanned by the file. "
+        "For congested segments with no downstream sample, head status is unknown. Estimated head time scales the "
+        "share of classified samples to one scheduled day.",
+        "",
+        "| Direction | Segment | Received | Expected | Coverage |",
+        "|---|---|---|---|---|",
+        *covered,
         "",
         "## How to read this",
         "",
@@ -186,7 +221,7 @@ def report(df, rank, paths):
     ]
     lines += [f"![{k}]({os.path.basename(v)})" for k, v in sorted(paths.items())]
     path = os.path.join(config.OUTPUT_DIR, "bottleneck_report.md")
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return path
 
