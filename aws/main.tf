@@ -178,8 +178,7 @@ resource "aws_scheduler_schedule" "collect" {
 }
 
 # ---------- Alerting ----------
-# Retries are off (a late retry would land in the wrong slot), so every failed run is a lost
-# sample. Alarm when at least 3 runs fail within an hour.
+# Alarm when at least 3 runs fail within an hour. The collector saves any usable rows first.
 
 resource "aws_sns_topic" "alerts" {
   name = "${local.name}-alerts"
@@ -194,7 +193,7 @@ resource "aws_sns_topic_subscription" "email" {
 
 resource "aws_cloudwatch_metric_alarm" "collector_errors" {
   alarm_name          = "${local.name}-collector-failing"
-  alarm_description   = "The ORR collector Lambda failed at least 3 times in the last hour; samples are being lost."
+  alarm_description   = "The ORR collector Lambda failed at least 3 times in the last hour. Check for incomplete or missing samples."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   dimensions          = { FunctionName = aws_lambda_function.collector.function_name }
@@ -206,6 +205,40 @@ resource "aws_cloudwatch_metric_alarm" "collector_errors" {
   treat_missing_data  = "notBreaching" # no invocations overnight is expected
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "collector_inactive" {
+  alarm_name          = "${local.name}-collector-inactive"
+  alarm_description   = "The ORR collector was not invoked in at least 8 of the last 9 hourly periods."
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  evaluation_periods  = 9
+  datapoints_to_alarm = 8
+  treat_missing_data  = "breaching"
+  actions_enabled     = var.collection_enabled
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+
+  # Eight empty hourly periods exceed the scheduled 7h15m overnight gap.
+  # Keep one spare period so a late metric can fill in without holding the alarm open.
+  metric_query {
+    id          = "hourly_invocations"
+    expression  = "FILL(invocations, 0)"
+    return_data = true
+  }
+
+  metric_query {
+    id          = "invocations"
+    return_data = false
+
+    metric {
+      namespace   = "AWS/Lambda"
+      metric_name = "Invocations"
+      dimensions  = { FunctionName = aws_lambda_function.collector.function_name }
+      stat        = "Sum"
+      period      = 3600
+    }
+  }
 }
 
 # ---------- Outputs ----------

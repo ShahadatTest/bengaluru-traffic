@@ -11,7 +11,10 @@ import os
 
 import boto3
 
+import config
 from providers import CSV_FIELDS, sample_rows
+
+MAX_MISSING_SEGMENTS = 2
 
 s3 = boto3.client("s3")
 
@@ -28,4 +31,7 @@ def handler(event, context):
     key = f"raw/date={now[:10]}/{now[11:13]}{now[14:16]}.csv"
     s3.put_object(Bucket=os.environ["BUCKET"], Key=key, Body=buf.getvalue().encode(),
                   ContentType="text/csv")
+    expected = sum(len(config.segments(direction)) for direction in config.DIRECTIONS)
+    if expected - len(rows) > MAX_MISSING_SEGMENTS:
+        raise RuntimeError(f"Saved {len(rows)} of {expected} segments to {key}. See the log for failed lookups.")
     return {"key": key, "segments": len(rows)}

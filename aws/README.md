@@ -43,11 +43,16 @@ terraform apply -var alert_email=you@example.com
 ```
 
 This creates an S3 bucket (TLS-only access), a Lambda function, two IAM roles, a log group, the
-schedule and a failure alarm. Collection starts at the next 15-minute mark inside the window.
+schedule and two alarms. Collection starts at the next 15-minute mark inside the window.
 
-`alert_email` is optional. When set, AWS sends a subscription email you must confirm; after that
-you are emailed if the collector fails 3 or more times in an hour (retries are off, so each failure
-is a lost sample) and again when it recovers.
+`alert_email` is optional. Confirm the AWS subscription email to receive alarm and recovery notifications.
+
+- **Collection errors** counts three or more Lambda errors in an hour. A run missing more than two
+  segments stores any usable rows before reporting an error. With 14 segments, at least 12 must
+  succeed. Retries are disabled because they would land in the wrong collection slot.
+- **Collector inactivity** detects zero invocations in eight of the last nine hourly periods.
+  The threshold allows for the normal overnight gap. Setting `collection_enabled=false` pauses
+  notifications from this alarm.
 
 Check that it's working after the first run:
 

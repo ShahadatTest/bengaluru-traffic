@@ -105,18 +105,38 @@ def test_sample_rows_survives_partial_failures(stub_providers):
     assert r["precip_mm"] is None and r["provider_eta_30_s"] is None
 
 
-def test_lambda_writes_one_csv_per_sample(monkeypatch):
+@pytest.mark.parametrize("successful_segments", [12, 14])
+def test_lambda_writes_one_csv_per_sample(monkeypatch, successful_segments):
     puts = []
-    rows = [["2026-11-02T08:15:00+05:30", "N", 1, "A -> B", 1500, 240, None] + [None] * 6]
+    rows = [["2026-11-02T08:15:00+05:30", direction, order, name, 1500, 240, None] + [None] * 6
+            for direction in config.DIRECTIONS for order, name, _, _ in config.segments(direction)]
+    rows = rows[:successful_segments]
     monkeypatch.setattr(lambda_function, "sample_rows", lambda: (rows[0][0], rows))
     monkeypatch.setattr(lambda_function.s3, "put_object", lambda **kw: puts.append(kw))
     monkeypatch.setenv("BUCKET", "test-bucket")
     out = lambda_function.handler({}, None)
-    assert out == {"key": "raw/date=2026-11-02/0815.csv", "segments": 1}
+    assert out == {"key": "raw/date=2026-11-02/0815.csv", "segments": successful_segments}
     (put,) = puts
     assert put["Bucket"] == "test-bucket" and put["ContentType"] == "text/csv"
-    header, row = list(csv.reader(io.StringIO(put["Body"].decode())))
-    assert header == providers.CSV_FIELDS and row[1] == "N"
+    header, *saved = csv.reader(io.StringIO(put["Body"].decode()))
+    assert header == providers.CSV_FIELDS and len(saved) == successful_segments
+
+
+def test_lambda_saves_incomplete_sample_before_failing(monkeypatch):
+    row = ["2026-11-02T08:15:00+05:30", "N", 1, "A -> B", 1500, 240, None] + [None] * 6
+    puts = []
+    monkeypatch.setattr(lambda_function, "sample_rows", lambda: (row[0], [row]))
+    monkeypatch.setattr(lambda_function.s3, "put_object", lambda **kw: puts.append(kw))
+    monkeypatch.setenv("BUCKET", "test-bucket")
+
+    with pytest.raises(RuntimeError, match="Saved 1 of 14 segments"):
+        lambda_function.handler({}, None)
+
+    (put,) = puts
+    assert put["Key"] == "raw/date=2026-11-02/0815.csv"
+    header, saved = csv.reader(io.StringIO(put["Body"].decode()))
+    assert header == providers.CSV_FIELDS
+    assert saved[:4] == ["2026-11-02T08:15:00+05:30", "N", "1", "A -> B"]
 
 
 def test_lambda_fails_loudly_when_every_segment_fails(monkeypatch):
