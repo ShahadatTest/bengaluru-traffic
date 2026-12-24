@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://tiles.openfreemap.org; connect-src 'self' https://tiles.openfreemap.org; worker-src blob:; child-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">
-<title>ORR Traffic 3D</title>
+<title>ORR Traffic 3D simulation</title>
 <meta name="description" content="Vehicle-level simulation of the Bengaluru Outer Ring Road morning peak under three routing rules.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -41,6 +41,7 @@
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35); }
   h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: 0.01em; }
   .sub { color: var(--muted); font-size: 12px; }
+  #sim-note a { color: inherit; }
   .mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
 
   #info { top: 16px; left: 16px; width: 340px; padding: 14px 16px; }
@@ -115,6 +116,8 @@
 
 <div id="info" class="panel">
   <h1>Bengaluru ORR · morning peak</h1>
+  <div class="sub" id="sim-note">Simulation with synthetic demand, not live traffic ·
+    <a href="https://github.com/mchittineni/bengaluru-traffic#readme">method</a></div>
   <div class="sub" id="meta-line"></div>
   <div id="clock">07:00</div>
   <div class="sub" id="day-phase"></div>
