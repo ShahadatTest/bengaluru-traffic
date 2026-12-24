@@ -329,11 +329,20 @@
   }
 
   function fail(message) {
+    $("loading").hidden = false;
     $("loading-msg").textContent = message;
     document.body.dataset.state = "error";
   }
 
   async function main() {
+    if (typeof window.maplibregl?.Map !== "function") {
+      fail("Could not load MapLibre from unpkg.com. Check your network or content blocker, then reload.");
+      return;
+    }
+    if (typeof window.deck?.MapboxOverlay !== "function") {
+      fail("Could not load deck.gl from unpkg.com. Check your network or content blocker, then reload.");
+      return;
+    }
     if (!document.createElement("canvas").getContext("webgl2")) {
       fail("This viewer needs WebGL 2. Try a recent Chrome, Edge, Firefox or Safari with hardware acceleration on.");
       return;
@@ -380,5 +389,8 @@
     requestAnimationFrame(frame);
   }
 
-  main();
+  main().catch((err) => {
+    console.error("Viewer startup failed", err);
+    fail("Could not start the viewer. Reload the page; check the browser console if the problem persists.");
+  });
 })();

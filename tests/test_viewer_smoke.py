@@ -35,21 +35,65 @@ def site_url():
 
 
 @pytest.fixture(scope="module")
-def page(site_url):
+def browser():
     with sync_api.sync_playwright() as p:
         # Software WebGL, so it also runs on CI machines without a GPU.
         browser = p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH") or None,
                                     args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
-        page = browser.new_page(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
-        page.problems = []
-        page.on("pageerror", lambda e: page.problems.append(f"page error: {e}"))
-        page.on("console", lambda m: m.type == "error" and page.problems.append(f"console: {m.text}"))
-        page.goto(site_url)
-        page.wait_for_function("document.body.dataset.state", timeout=90_000)
-        # Stop the render loop so software WebGL cannot starve interaction tests.
-        page.evaluate("() => { window.requestAnimationFrame = () => 0; }")
-        yield page
+        yield browser
         browser.close()
+
+
+@pytest.fixture(scope="module")
+def page(site_url, browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    page.problems = []
+    page.on("pageerror", lambda e: page.problems.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and page.problems.append(f"console: {m.text}"))
+    page.goto(site_url)
+    page.locator("body[data-state]").wait_for(timeout=90_000)
+    # Stop the render loop so software WebGL cannot starve interaction tests.
+    page.evaluate("() => { window.requestAnimationFrame = () => 0; }")
+    yield page
+    page.close()
+
+
+# The startup-error tests come first: once the full viewer page is open, its software
+# WebGL rendering can starve a new page in the same browser until it times out.
+@pytest.fixture
+def error_page(browser):
+    page = browser.new_page()
+    # No external network is necessary to test the startup error paths. Block
+    # the CDN scripts and install only the dependency globals that are meant
+    # to be available, before the real viewer scripts run.
+    page.route("https://**/*", lambda route: route.abort())
+    yield page
+    page.close()
+
+
+@pytest.mark.parametrize(("available", "message"), [
+    ("window.deck = {MapboxOverlay: function () {}};", "MapLibre"),
+    ("window.maplibregl = {Map: function () {}};", "deck.gl"),
+])
+def test_missing_library_shows_startup_error(error_page, site_url, available, message):
+    error_page.add_init_script(available)
+    error_page.goto(site_url)
+    error_page.locator('body[data-state="error"]').wait_for(timeout=5000)
+    assert error_page.is_visible("#loading")
+    assert message in error_page.text_content("#loading-msg")
+
+
+def test_unexpected_startup_error_is_visible(error_page, site_url):
+    error_page.add_init_script("""
+        window.maplibregl = {Map: function () {}};
+        window.deck = {MapboxOverlay: function () {}};
+    """)
+    # A successful fetch with the wrong data shape fails after JSON parsing.
+    error_page.route("**/data.json", lambda route: route.fulfill(json={}))
+    error_page.goto(site_url)
+    error_page.locator('body[data-state="error"]').wait_for(timeout=5000)
+    assert error_page.is_visible("#loading")
+    assert "Could not start the viewer" in error_page.text_content("#loading-msg")
 
 
 def test_viewer_loads_without_errors(page):
