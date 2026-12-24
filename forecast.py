@@ -48,11 +48,24 @@ FEATURES = ["seg", "r_now", "r_lag1", "r_lag2", "r_lag4", "r_up", "r_down", "r_d
             "rain_now", "rain_last_hour", "rain_target"]
 
 
+def sample_bins(timestamps):
+    return timestamps.dt.floor(f"{config.INTERVAL_MINUTES}min")
+
+
+def sample_coverage(wide):
+    """Observed segment samples out of scheduled slots for each segment in the input."""
+    first = wide.index.min().normalize() + pd.Timedelta(hours=config.COLLECT_START_HOUR)
+    last = wide.index.max().normalize() + pd.Timedelta(hours=config.COLLECT_END_HOUR)
+    slots = pd.date_range(first, last, freq=STEP, inclusive="left")
+    slots = slots[(slots.hour >= config.COLLECT_START_HOUR) & (slots.hour < config.COLLECT_END_HOUR)]
+    return int(wide.reindex(slots).count().sum()), len(slots) * wide.shape[1]
+
+
 def load_wide(path):
     """Travel time in seconds: one row per timestamp, one column per (direction, segment)."""
     df = pd.read_csv(path)
     df["timestamp"] = pd.to_datetime(df["timestamp"])
-    W = df.pivot_table(index="timestamp", columns=["direction", "seg_order"],
+    W = df.pivot_table(index=sample_bins(df.timestamp), columns=["direction", "seg_order"],
                        values="duration_s", aggfunc="mean").sort_index()
     names = df.drop_duplicates(["direction", "seg_order"]).set_index(["direction", "seg_order"])["segment"]
     return W, names, df
@@ -61,7 +74,7 @@ def load_wide(path):
 def load_rain(df, weather_path):
     """Rain per timestamp: observed precip_mm plus any logged forecasts (precip_fc_<h>_mm)."""
     cols = [c for c in df.columns if c.startswith("precip_")]
-    rain = df.groupby("timestamp")[cols].mean()
+    rain = df.groupby(sample_bins(df.timestamp))[cols].mean()
     if "precip_mm" not in rain:
         rain["precip_mm"] = np.nan
     observed = rain["precip_mm"]
@@ -72,7 +85,7 @@ def load_rain(df, weather_path):
     if weather_path and logged < total:
         weather = pd.read_csv(weather_path)
         weather["timestamp"] = pd.to_datetime(weather["timestamp"])
-        fallback = weather.groupby("timestamp")["precip_mm"].mean()
+        fallback = weather.groupby(sample_bins(weather.timestamp))["precip_mm"].mean()
         # Older CSVs may omit the offset; their timestamps are in the project timezone.
         if observed.index.tz is None and fallback.index.tz is not None:
             fallback.index = fallback.index.tz_convert(config.TIMEZONE).tz_localize(None)
@@ -99,7 +112,8 @@ def load_provider(df, h_min):
     col = f"provider_eta_{h_min}_s"
     if col not in df.columns or df[col].isna().all():
         return None
-    return df.pivot_table(index="timestamp", columns=["direction", "seg_order"], values=col, aggfunc="mean")
+    return df.pivot_table(index=sample_bins(df.timestamp), columns=["direction", "seg_order"],
+                          values=col, aggfunc="mean")
 
 
 def horizons():
@@ -257,7 +271,7 @@ def main():
     joblib.dump({"models": models, "free_flow_s": ff, "profile": P, "features": FEATURES,
                  "columns": list(R.columns)}, f"{OUT}/models.joblib")
     plot_example(example, names)
-    write_report(m, len(dates), args.test_days, args.data, rain_source, rain_notes)
+    write_report(m, len(dates), args.test_days, args.data, rain_source, rain_notes, sample_coverage(W))
     print(m.round(1).to_string(index=False))
     print(f"\nReport: {OUT}/report.md")
 
@@ -288,12 +302,19 @@ def plot_example(example, names):
     plt.close(fig)
 
 
-def write_report(m, n_days, test_days, source, rain_source, rain_notes):
+def write_report(m, n_days, test_days, source, rain_source, rain_notes, coverage):
+    received, expected = coverage
+    share = f" ({received / expected:.1%})" if expected else ""
     lines = [
         "# ORR travel-time forecast",
         "",
         f"Data: `{source}`, {n_days} days. Trained on the first {n_days - test_days}, "
         f"scored on the last {test_days} (not used in training).",
+        "",
+        f"Coverage: {received:,}/{expected:,} scheduled segment samples usable{share}, "
+        f"{expected - received:,} missing. Uses {config.INTERVAL_MINUTES}-minute bins "
+        f"within {config.COLLECT_START_HOUR:02d}:00–{config.COLLECT_END_HOUR:02d}:00 "
+        "for each input segment on every date spanned by the file.",
         "",
         f"Rain: {rain_source}." + (
             " Where no rain forecast was logged, observed rain stands in for the forecast "
