@@ -40,12 +40,14 @@ def page(site_url):
         # Software WebGL, so it also runs on CI machines without a GPU.
         browser = p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH") or None,
                                     args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
-        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page = browser.new_page(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
         page.problems = []
         page.on("pageerror", lambda e: page.problems.append(f"page error: {e}"))
         page.on("console", lambda m: m.type == "error" and page.problems.append(f"console: {m.text}"))
         page.goto(site_url)
         page.wait_for_function("document.body.dataset.state", timeout=90_000)
+        # Stop the render loop so software WebGL cannot starve interaction tests.
+        page.evaluate("() => { window.requestAnimationFrame = () => 0; }")
         yield page
         browser.close()
 
@@ -75,6 +77,53 @@ def test_keyboard_switches_scenario_and_rides_along(page):
     page.keyboard.press("Escape")
     assert page.is_hidden("#follow-card")
     assert page.problems == []
+
+
+def test_shortcuts_keep_working_after_moving_the_slider(page):
+    page.locator("#scenarios button[data-key=waze]").click()
+    slider = page.locator("#scrub")
+    slider.focus()
+    current_time = int(slider.input_value())
+    slider.press("ArrowRight")
+    assert int(slider.input_value()) > current_time
+    play = page.locator("#play")
+    assert play.get_attribute("aria-label") == "Play"
+    slider.press("Space")
+    assert play.get_attribute("aria-label") == "Pause"
+    slider.press("Space")
+    assert play.get_attribute("aria-label") == "Play"
+    for key, scenario in (("1", "habitual"), ("2", "waze"), ("3", "coordinated")):
+        slider.press(key)
+        assert page.get_attribute(f"#scenarios button[data-key={scenario}]", "aria-pressed") == "true"
+
+    page.locator("#speed").press("1")
+    assert page.get_attribute("#scenarios button[data-key=coordinated]", "aria-pressed") == "true"
+
+
+@pytest.mark.parametrize(
+    ("key", "options"),
+    [("f", {"ctrlKey": True}), ("1", {"metaKey": True}), ("3", {"altKey": True})],
+)
+def test_modified_keys_do_not_trigger_viewer_shortcuts(page, key, options):
+    page.locator("#v-overview").click()
+    page.locator("#scenarios button[data-key=waze]").click()
+    event = {"key": key, "bubbles": True, "cancelable": True, **options}
+    assert page.evaluate("(init) => document.body.dispatchEvent(new KeyboardEvent('keydown', init))", event)
+    assert page.get_attribute("#scenarios button[data-key=waze]", "aria-pressed") == "true"
+    assert page.is_hidden("#follow-card")
+
+
+def test_uppercase_f_and_escape_work_from_the_slider(page):
+    page.locator("#v-overview").click()
+    page.locator("#scenarios button[data-key=habitual]").click()
+    assert page.is_hidden("#follow-card")
+    slider = page.locator("#scrub")
+    slider.focus()
+    # Caps Lock yields an uppercase key even when Shift is not pressed.
+    slider.dispatch_event("keydown", {"key": "F", "code": "KeyF", "shiftKey": False})
+    assert page.is_visible("#follow-card")
+    slider.press("Escape")
+    assert page.is_hidden("#follow-card")
 
 
 def test_simulation_label_is_visible_at_phone_and_desktop_widths(page):
