@@ -100,6 +100,19 @@ jobs:
         with:
           path: output/sim3d
 
+      - name: Report skipped deployment
+        if: github.event_name != 'pull_request' && (vars.DEPLOY_PAGES != 'true' || github.ref != 'refs/heads/main')
+        env:
+          DEPLOY_PAGES: ${{ vars.DEPLOY_PAGES }}
+        run: |
+          if [ "$DEPLOY_PAGES" != "true" ]; then
+            reason="the repository variable DEPLOY_PAGES is not set to true"
+          else
+            reason="only runs on main are published, and this run is on $GITHUB_REF_NAME"
+          fi
+          echo "::warning title=Viewer not published::GitHub Pages deployment skipped: $reason."
+          printf '\n## Viewer not published\n\nGitHub Pages deployment was skipped: %s.\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
+
   deploy:
     needs: simulate
     if: vars.DEPLOY_PAGES == 'true' && github.ref == 'refs/heads/main'

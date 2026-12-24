@@ -136,6 +136,32 @@ def test_sample_once_appends_with_a_single_header(tmp_path, monkeypatch):
     assert lines[0] == providers.CSV_FIELDS and len(lines) == 3
 
 
+def test_sample_once_matches_existing_columns_by_name(tmp_path, monkeypatch):
+    out = tmp_path / "samples.csv"
+    monkeypatch.setattr(config, "DATA_FILE", str(out))
+    row = ["2026-11-02T08:15:00+05:30", "N", 1, "A -> B", 1500, 240, None] + [None] * 4 + [300, 600]
+    monkeypatch.setattr(collector, "sample_rows", lambda: (row[0], [row]))
+    collector.sample_once()
+
+    fields = [name for name in providers.CSV_FIELDS if name != "provider_eta_30_s"]
+    monkeypatch.setattr(collector, "CSV_FIELDS", fields)
+    later = row[:11] + [900]
+    monkeypatch.setattr(collector, "sample_rows", lambda: (later[0], [later]))
+    collector.sample_once()
+
+    with out.open(newline="", encoding="utf-8") as handle:
+        first, second = csv.DictReader(handle)
+    assert (first["provider_eta_30_s"], first["provider_eta_60_s"]) == ("300", "600")
+    assert (second["provider_eta_30_s"], second["provider_eta_60_s"]) == ("", "900")
+
+    before = out.read_bytes()
+    monkeypatch.setattr(collector, "CSV_FIELDS", [*fields, "provider_eta_90_s"])
+    monkeypatch.setattr(collector, "sample_rows", lambda: (later[0], [later + [1200]]))
+    with pytest.raises(SystemExit, match="provider_eta_90_s"):
+        collector.sample_once()
+    assert out.read_bytes() == before
+
+
 class FakeS3:
     """Two raw files; the older one predates the rain and benchmark columns."""
 
@@ -165,6 +191,33 @@ def test_fetch_s3_merges_old_and_new_files_in_order(tmp_path, monkeypatch):
     assert list(rows[0]) == providers.CSV_FIELDS
     assert [r["seg_order"] for r in rows] == ["9", "10", "2"]     # by time, then numeric segment order
     assert rows[0]["precip_mm"] == "" and rows[2]["precip_mm"] == "0.4"
+
+
+def test_fetch_s3_preserves_local_rows_when_empty_and_deduplicates_repeated_imports(tmp_path, monkeypatch):
+    import fetch_s3
+
+    out = tmp_path / "tt.csv"
+    out.write_text(
+        f"{FakeS3.base},provider_eta_90_s\n2026-11-02T08:15:00+05:30,N,9,I -> J,700,99,,130\n",
+        encoding="utf-8",
+    )
+    client = FakeS3()
+    client.files = {}
+    monkeypatch.setattr(config, "DATA_FILE", str(out))
+    monkeypatch.setattr(fetch_s3.boto3, "client", lambda *a, **kw: client)
+    monkeypatch.setattr("sys.argv", ["fetch_s3.py", "bucket"])
+    fetch_s3.main()
+    assert "I -> J,700,99" in out.read_text(encoding="utf-8")
+
+    client.files = FakeS3.files
+    fetch_s3.main()
+    content = out.read_bytes()
+    fetch_s3.main()
+    assert out.read_bytes() == content
+    with out.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 3
+    assert rows[0]["duration_s"] == "99" and rows[0]["provider_eta_90_s"] == "130"
 
 
 def test_fetch_weather_writes_ist_timestamps(tmp_path, monkeypatch):
