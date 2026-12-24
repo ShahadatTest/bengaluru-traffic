@@ -205,6 +205,22 @@ def test_load_rain_does_not_read_weather_for_complete_observations(tmp_path):
     assert "0/2 backfilled" in source
 
 
+def test_analyze_reports_no_bottleneck_when_no_segment_is_congested(tmp_path, monkeypatch):
+    src = make_demo(tmp_path, monkeypatch, days=1)
+    quiet = pd.read_csv(src)
+    # Make each observed speed safely above the configured congestion threshold.
+    quiet["duration_s"] = quiet["distance_m"] * 3.6 / (2 * config.CONGESTED_KMPH)
+    quiet.to_csv(src, index=False)
+    monkeypatch.setattr(config, "OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setattr(sys, "argv", ["analyze.py", str(src)])
+
+    analyze.main()
+
+    report = (tmp_path / "out" / "bottleneck_report.md").read_text()
+    assert "No bottleneck episodes met the minimum sample count" in report
+    assert (tmp_path / "out" / "heatmap_N.png").exists()
+
+
 def test_forecast_horizons_follow_the_sample_interval(monkeypatch):
     assert forecast.horizons() == [15, 30, 60]
     monkeypatch.setattr(config, "INTERVAL_MINUTES", 30)
