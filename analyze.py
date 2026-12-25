@@ -4,7 +4,7 @@ Usage:
     python analyze.py [path/to/travel_times.csv]
 
 Outputs (in output/):
-    heatmap_<dir>.png       typical weekday speed by segment and time of day
+    heatmap_<dir>.png       typical workday speed by segment and time of day
     daily_<dir>.png         the same, one panel per collected day
     bottleneck_report.md    ranked bottleneck heads with onset, clearance and delay
 
@@ -23,6 +23,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 import config
+from traffic_calendar import holiday_summary, is_workday
 
 DIR_LABEL = {"N": "Silk Board -> KR Puram", "S": "KR Puram -> Silk Board"}
 
@@ -32,8 +33,10 @@ def load(path):
     if df.empty:
         sys.exit(f"No samples in {path}. Run collector.py or demo_data.py first.")
     df["timestamp"] = pd.to_datetime(df["timestamp"])
+    if df.timestamp.dt.tz is not None:
+        df["timestamp"] = df.timestamp.dt.tz_convert(config.TIMEZONE)
     df["date"] = df["timestamp"].dt.date
-    df["weekday"] = df["timestamp"].dt.day_of_week < 5
+    df["weekday"] = df["date"].map(is_workday)
     df["bin"] = df["timestamp"].dt.floor(f"{config.INTERVAL_MINUTES}min").dt.strftime("%H:%M")
     df["speed_kmph"] = df["distance_m"] / df["duration_s"] * 3.6
     df["congested"] = df["speed_kmph"] < config.CONGESTED_KMPH
@@ -93,18 +96,19 @@ def heatmaps(df):
     for d in sorted(df.direction.unique()):
         dd = df[df.direction == d]
         names = segment_names(df, d)
-        base = dd[dd.weekday] if dd.weekday.any() else dd
-        typical = base.pivot_table(index="seg_order", columns="bin",
-                                   values="speed_kmph", aggfunc="median")
-        fig, ax = plt.subplots(figsize=(12, 4))
-        im = plot_heatmap(ax, typical, names,
-                          f"Typical weekday speed (median), {DIR_LABEL.get(d, d)}  "
-                          "(travel direction: bottom -> top)")
-        fig.colorbar(im, ax=ax, label="km/h")
-        fig.tight_layout()
-        paths[f"heatmap_{d}"] = os.path.join(config.OUTPUT_DIR, f"heatmap_{d}.png")
-        fig.savefig(paths[f"heatmap_{d}"], dpi=130)
-        plt.close(fig)
+        workdays = dd[dd.weekday]
+        if not workdays.empty:
+            typical = workdays.pivot_table(index="seg_order", columns="bin",
+                                          values="speed_kmph", aggfunc="median")
+            fig, ax = plt.subplots(figsize=(12, 4))
+            im = plot_heatmap(ax, typical, segment_names(workdays, d),
+                              f"Typical workday speed (median), {DIR_LABEL.get(d, d)}  "
+                              "(travel direction: bottom -> top)")
+            fig.colorbar(im, ax=ax, label="km/h")
+            fig.tight_layout()
+            paths[f"heatmap_{d}"] = os.path.join(config.OUTPUT_DIR, f"heatmap_{d}.png")
+            fig.savefig(paths[f"heatmap_{d}"], dpi=130)
+            plt.close(fig)
 
         dates = sorted(dd.date.unique())
         fig, axes = plt.subplots(len(dates), 1, figsize=(12, 2.2 * len(dates)), squeeze=False)
@@ -131,7 +135,7 @@ def slots_per_day():
 
 def ranking(df):
     rows = []
-    weekdays = df[df.weekday] if df.weekday.any() else df
+    weekdays = df[df.weekday]
     n_days = max(1, weekdays.date.nunique())
     step = pd.Timedelta(minutes=config.INTERVAL_MINUTES)
     scheduled_minutes = slots_per_day() * config.INTERVAL_MINUTES
@@ -176,10 +180,12 @@ def report(df, rank, paths):
         "# ORR bottleneck report (Silk Board - KR Puram)",
         "",
         f"Data: {len(days)} days ({days[0]} to {days[-1]}), "
-        f"{df.weekday.groupby(df.date).first().sum()} weekdays, "
+        f"{df.weekday.groupby(df.date).first().sum()} workdays, "
         f"{config.INTERVAL_MINUTES}-minute samples. Congested = below {config.CONGESTED_KMPH:.0f} km/h.",
         "",
-        "## Ranked bottleneck heads (weekdays)",
+        holiday_summary(days),
+        "",
+        "## Ranked bottleneck heads (workdays)",
         "",
         "A head is where the queue starts: the segment is congested but the next one downstream is not.",
         f"An episode needs at least {config.MIN_EPISODE_SAMPLES} head samples. Gaps of up to one "

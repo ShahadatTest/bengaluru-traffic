@@ -10,7 +10,7 @@ measurements. Scenario:
   - Day to day, onset and clearance times shift and jam strength varies.
   - Random rain spells (about 1 day in 5) slow everything and lengthen the evening queue.
   - Random incidents create short-lived queues at any segment.
-  - Weekends: light traffic.
+  - Weekends and public holidays: light traffic.
   - Rain columns (observed and an imperfect forecast) and a SIMULATED provider
     estimate for later departures, only so the forecast/benchmark code can be tested.
 
@@ -24,12 +24,13 @@ import argparse
 import csv
 import os
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import config
 from collector import haversine_m
 from providers import CSV_FIELDS
+from traffic_calendar import is_workday
 
 FREE_FLOW_KMPH = 40.0
 JAM_KMPH = 9.0
@@ -89,23 +90,26 @@ def main():
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--out", default=OUT)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--start-date", type=date.fromisoformat, help="first date in Bengaluru (YYYY-MM-DD)")
     args = ap.parse_args()
 
     rng = random.Random(args.seed)
     tz = ZoneInfo(config.TIMEZONE)
-    monday = datetime(2026, 9, 7, tzinfo=tz) if args.days > 7 else datetime(2026, 10, 26, tzinfo=tz)
+    start = datetime(2026, 9, 7, tzinfo=tz) if args.days > 7 else datetime(2026, 10, 26, tzinfo=tz)
+    if args.start_date:
+        start = datetime.combine(args.start_date, datetime.min.time(), tz)
     step = timedelta(minutes=config.INTERVAL_MINUTES)
     samples, precip, forecast_shift = {}, {}, {}
     for day in range(args.days):
-        date = monday + timedelta(days=day)
-        weekday = date.weekday() < 5
+        current = start + timedelta(days=day)
+        weekday = is_workday(current.date())
         rain = rng.random() < RAIN_PROB
         rain_start = rng.uniform(15, 19)
         rain_mm = rng.uniform(1.5, 6)
         # Rain forecasts are imperfect: timing off by up to 30 min, and 1 rainy day in 5 missed.
-        forecast_shift[date.date()] = None if rain and rng.random() < 0.2 else rng.uniform(-0.5, 0.5)
+        forecast_shift[current.date()] = None if rain and rng.random() < 0.2 else rng.uniform(-0.5, 0.5)
         events = day_events(rng, weekday, rain)
-        t = date.replace(hour=config.COLLECT_START_HOUR)
+        t = current.replace(hour=config.COLLECT_START_HOUR)
         while t.hour < config.COLLECT_END_HOUR:
             hour = t.hour + t.minute / 60
             raining = rain and rain_start <= hour < rain_start + 2.5

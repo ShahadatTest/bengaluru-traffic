@@ -3,7 +3,7 @@
 Forecasters, scored on the last --test-days days (never seen in training):
   now      travel time right now, assumed to stay the same (what a live-traffic
            ETA does at the moment you leave)
-  profile  typical travel time for that segment, weekday/weekend and time of day
+  profile  typical travel time for that segment, workday/non-workday and time of day
   model    gradient-boosted trees using recent travel times on this segment and
            its neighbours (queues spill back upstream), the profile, time of day and rain
   provider the routing provider's own estimate for that departure time, logged by the
@@ -36,6 +36,7 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 import config
+from traffic_calendar import holiday_summary, is_workday
 
 OUT = "output/forecast"
 STEP = pd.Timedelta(minutes=config.INTERVAL_MINUTES)
@@ -65,6 +66,8 @@ def load_wide(path):
     """Travel time in seconds: one row per timestamp, one column per (direction, segment)."""
     df = pd.read_csv(path)
     df["timestamp"] = pd.to_datetime(df["timestamp"])
+    if df.timestamp.dt.tz is not None:
+        df["timestamp"] = df.timestamp.dt.tz_convert(config.TIMEZONE)
     W = df.pivot_table(index=sample_bins(df.timestamp), columns=["direction", "seg_order"],
                        values="duration_s", aggfunc="mean").sort_index()
     names = df.drop_duplicates(["direction", "seg_order"]).set_index(["direction", "seg_order"])["segment"]
@@ -126,7 +129,13 @@ def shifted(R, steps):
 
 
 def profile_keys(times):
-    return pd.MultiIndex.from_arrays([times.day_of_week < 5, times.strftime("%H:%M")])
+    return pd.MultiIndex.from_arrays([workday_flags(times), times.strftime("%H:%M")])
+
+
+def workday_flags(times):
+    days = times.date
+    flags = {day: is_workday(day) for day in set(days)}
+    return np.array([flags[day] for day in days], dtype=bool)
 
 
 def profile_table(R):
@@ -156,6 +165,7 @@ def build(R, P, h, rain, provider):
     prof_tgt = profile_at(P, R.index + h * STEP)
     tt = R.index + h * STEP
     hour = tt.hour + tt.minute / 60
+    weekday = workday_flags(tt).astype(int)
     frames = []
     for i, (d, o) in enumerate(cols):
         f = pd.DataFrame(index=R.index)
@@ -170,7 +180,7 @@ def build(R, P, h, rain, provider):
         f["prof_target"] = prof_tgt[(d, o)].values
         f["hour_sin"] = np.sin(2 * np.pi * hour / 24)
         f["hour_cos"] = np.cos(2 * np.pi * hour / 24)
-        f["weekday"] = (tt.day_of_week < 5).astype(int)
+        f["weekday"] = weekday
         f["rain_now"], f["rain_last_hour"], f["rain_target"] = rain_now, rain_last_hour, rain_target
         f["provider_s"] = (provider[(d, o)].reindex(R.index).values
                            if provider is not None and (d, o) in provider.columns else np.nan)
@@ -271,15 +281,17 @@ def main():
     joblib.dump({"models": models, "free_flow_s": ff, "profile": P, "features": FEATURES,
                  "columns": list(R.columns)}, f"{OUT}/models.joblib")
     plot_example(example, names)
-    write_report(m, len(dates), args.test_days, args.data, rain_source, rain_notes, sample_coverage(W))
+    write_report(m, len(dates), args.test_days, args.data, rain_source, rain_notes, sample_coverage(W), dates)
     print(m.round(1).to_string(index=False))
     print(f"\nReport: {OUT}/report.md")
 
 
 def plot_example(example, names):
     test, preds, h_min = example["test"], example["preds"], example["h_min"]
-    # The most congested held-out weekday, on its most congested segment.
+    # Prefer the most congested held-out workday, or use all days if there are none.
     wk = test[test.weekday == 1]
+    if wk.empty:
+        wk = test
     day = wk.groupby(wk.index.date).y.mean().idxmax()
     seg = wk[wk.index.date == day].groupby(["direction", "seg_order"]).y.mean().idxmax()
     sel = (test.index.date == day) & (test.direction == seg[0]) & (test.seg_order == seg[1])
@@ -302,7 +314,7 @@ def plot_example(example, names):
     plt.close(fig)
 
 
-def write_report(m, n_days, test_days, source, rain_source, rain_notes, coverage):
+def write_report(m, n_days, test_days, source, rain_source, rain_notes, coverage, dates=()):
     received, expected = coverage
     share = f" ({received / expected:.1%})" if expected else ""
     lines = [
@@ -310,6 +322,8 @@ def write_report(m, n_days, test_days, source, rain_source, rain_notes, coverage
         "",
         f"Data: `{source}`, {n_days} days. Trained on the first {n_days - test_days}, "
         f"scored on the last {test_days} (not used in training).",
+        "",
+        holiday_summary(dates),
         "",
         f"Coverage: {received:,}/{expected:,} scheduled segment samples usable{share}, "
         f"{expected - received:,} missing. Uses {config.INTERVAL_MINUTES}-minute bins "
