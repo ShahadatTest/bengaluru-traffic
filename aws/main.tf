@@ -140,6 +140,11 @@ resource "aws_lambda_function" "collector" {
   depends_on = [aws_cloudwatch_log_group.lambda]
 }
 
+resource "aws_lambda_function_event_invoke_config" "collector" {
+  function_name          = aws_lambda_function.collector.function_name
+  maximum_retry_attempts = 0
+}
+
 # ---------- Schedule ----------
 
 resource "aws_iam_role" "scheduler" {
@@ -175,6 +180,8 @@ resource "aws_scheduler_schedule" "collect" {
       maximum_retry_attempts = 0 # a late retry would land in the wrong 15-min slot
     }
   }
+
+  depends_on = [aws_lambda_function_event_invoke_config.collector]
 }
 
 # ---------- Alerting ----------

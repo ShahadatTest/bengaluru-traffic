@@ -49,10 +49,12 @@ schedule and two alarms. Collection starts at the next 15-minute mark inside the
 
 - **Collection errors** counts three or more Lambda errors in an hour. A run missing more than two
   segments stores any usable rows before reporting an error. With 14 segments, at least 12 must
-  succeed. Retries are disabled because they would land in the wrong collection slot.
+  succeed. Both Scheduler delivery retries and Lambda asynchronous retries are disabled because
+  they would land in the wrong collection slot.
 - **Collector inactivity** detects zero invocations in eight of the last nine hourly periods.
-  The threshold allows for the normal overnight gap. Setting `collection_enabled=false` pauses
-  notifications from this alarm.
+  The threshold allows for the normal overnight gap. The alarm can go off on first deployment
+  while it has little invocation history. Setting `collection_enabled=false` pauses notifications
+  from this alarm.
 
 Check that it's working after the first run:
 
